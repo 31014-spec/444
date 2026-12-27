@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="th"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>AR Laser Tag</title>
+<link rel="manifest" href="manifest.json">
+<meta name="claude:search" content="เกม AR laser tag บนมือถือ หันกล้องไปรอบตัวเพื่อยิงซอมบี้เสมือนภายใน 60 วินาที ใช้การลากนิ้วเล็งได้ถ้าไม่มีเซ็นเซอร์ An augmented reality drone shooter.">
+<style>
+:root{color-scheme:dark;--bg:#14213d;--ink:#fff;--hot:#ff3d81;--aim:#3df5e0}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font-family:'Chakra Petch',sans-serif;touch-action:none;user-select:none}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;padding:calc(env(safe-area-inset-top,0px) + 12px) 18px;font-size:20px;font-weight:700;text-shadow:0 1px 4px #000}
+#menu{position:fixed;inset:0;z-index:10;overflow-y:auto;display:flex;flex-direction:column;justify-content:safe center;gap:16px;padding:28px;background:#14213de6}
+h1{font-size:44px;line-height:1.1}p{line-height:1.6;max-width:36em}
+button{font:700 20px 'Chakra Petch',sans-serif;background:var(--hot);color:#fff;border:0;border-radius:6px;padding:16px}
+</style></head><body>
+<video id="v" playsinline muted autoplay></video><canvas id="c"></canvas>
+<div id="hud"><span id="s">คะแนน 0</span><span id="t">60 วิ</span><span id="a">กระสุน 8</span></div>
+<div id="err" style="position:fixed;left:16px;right:16px;bottom:calc(env(safe-area-inset-bottom,0px) + 16px);text-align:center;pointer-events:none;z-index:5;text-shadow:0 1px 4px #000"></div>
+<button id="walk" style="position:fixed;left:16px;bottom:calc(env(safe-area-inset-bottom,0px) + 80px);display:none;z-index:6">เดิน</button>
+<div id="menu"><h1 id="title">AR Laser Tag</h1>
+<p id="msg">หันมือถือรอบตัวเพื่อหาซอมบี้ เล็งให้อยู่กลางเป้าแล้วแตะจอเพื่อยิง ตามลูกศรถ้ามองไม่เห็น ยิงให้ได้มากที่สุดใน 60 วินาที</p>
+<p>เล่นในที่โล่ง ระวังสิ่งของรอบตัว</p>
+<p>ของบนพื้น: หันหน้าไปหากล่อง แล้วเดินเข้าไปเพื่อเก็บ (เดินช้า ๆ ในที่โล่ง) ได้เวลาเพิ่ม กระสุนไม่จำกัด หรือคะแนนคูณสอง</p>
+<div style="display:flex;gap:8px" id="lv"><button data-l="0">ง่าย</button><button data-l="1">ปกติ</button><button data-l="2">ยาก</button></div>
+<p id="best"></p>
+<button id="go">เริ่มเกม</button></div>
+<script>
+const $=i=>document.getElementById(i),c=$('c'),x=c.getContext('2d');
+let W,H,F,yaw=0,pitch=0,base=null,sensor=false,on=false,score,ammo,end,reload=0,drones=[],flash=0,sparks=[],ac,last;
+function size(){W=c.width=innerWidth;H=c.height=innerHeight;F=Math.max(W,H)*.8}
+size();addEventListener('resize',size);
+const wrap=d=>((d+540)%360)-180,R=Math.PI/180;
+addEventListener('deviceorientation',e=>{
+ if(e.beta==null)return;
+ const a=e.alpha*R,b=e.beta*R,g=e.gamma*R;
+ const X=-(Math.cos(a)*Math.sin(g)+Math.sin(a)*Math.sin(b)*Math.cos(g));
+ const Y=-(Math.sin(a)*Math.sin(g)-Math.cos(a)*Math.sin(b)*Math.cos(g));
+ const Z=-Math.cos(b)*Math.cos(g);
+ const h=Math.atan2(X,Y)/R;
+ if(base===null)base=h;
+ sensor=true;yaw=wrap(h-base);pitch=Math.asin(Math.max(-1,Math.min(1,Z)))/R;
+});
+function beep(f,d){if(!ac)return;const o=ac.createOscillator(),g=ac.createGain(),n=ac.currentTime;
+ o.type='square';o.frequency.setValueAtTime(f,n);o.frequency.exponentialRampToValueAtTime(f/4,n+d);
+ g.gain.setValueAtTime(.08,n);g.gain.exponentialRampToValueAtTime(.001,n+d);
+ o.connect(g);g.connect(ac.destination);o.start();o.stop(n+d)}
+let level=1,items=[],best=0,kills=0,dbl=0,inf=0,note='',noteEnd=0;
+try{best=+localStorage.getItem('best')||0}catch(e){}
+function lobby(){$('best').textContent='คะแนนสูงสุด '+best;for(const b of $('lv').children){b.style.flex=1;b.style.background=+b.dataset.l===level?'#ff3d81':'#3a4668'}}
+for(const b of $('lv').children)b.onclick=()=>{level=+b.dataset.l;lobby()};
+lobby();
+$('walk').onclick=step;
+const item=k=>({k,y:wrap(yaw+(Math.random()-.5)*240),p:-18-Math.random()*14,dist:3+Math.floor(Math.random()*4),at:0});
+function drawItems(now){
+ for(const it of items){if(now<it.at)continue;const q=pos(it);if(!q.vis)continue;
+  const col=['#ffd23f','#3df5e0','#b97cff'][it.k],k=1.8/(1+it.dist*.35);
+  x.save();x.translate(q.X,q.Y);x.scale(k,k);
+  oval(0,30,38,11,'#0007');
+  poly(col,[[-26,-20],[26,-20],[26,22],[-26,22]]);
+  poly('#ffffff55',[[-26,-20],[-16,-30],[36,-30],[26,-20]]);
+  poly('#0005',[[26,-20],[36,-30],[36,12],[26,22]]);
+  x.fillStyle='#14213d';x.textAlign='center';x.font="700 17px 'Chakra Petch',sans-serif";x.fillText(['+10วิ','∞','x2'][it.k],0,7);
+  x.restore();
+  x.fillStyle='#fff';x.textAlign='center';x.font="700 16px 'Chakra Petch',sans-serif";x.fillText('เดินอีก '+it.dist+' ก้าว',q.X,q.Y+55*k+8);
+ }
+ if(now<noteEnd){x.fillStyle='#fff';x.textAlign='center';x.font="700 22px 'Chakra Petch',sans-serif";x.fillText(note,W/2,H*.2)}
+}
+function step(){
+ if(!on)return;const now=performance.now();
+ const it=items.find(i=>now>=i.at&&Math.abs(wrap(i.y-yaw))<25);
+ if(!it||--it.dist>0)return;
+ if(it.k===0)end+=10000;else if(it.k===1){inf=now+8000;ammo=8}else dbl=now+10000;
+ note=['เวลา +10 วิ','กระสุนไม่จำกัด 8 วิ','คะแนนคูณสอง 10 วิ'][it.k];noteEnd=now+1800;
+ Object.assign(it,item(it.k),{at:now+8000});beep(1400,.25);hud();
+}
+let lastStep=0,up=false,moving=false;
+addEventListener('devicemotion',e=>{
+ const a=e.accelerationIncludingGravity;if(!a||a.x==null)return;
+ moving=true;$('walk').style.display='none';
+ const m=Math.hypot(a.x,a.y,a.z),now=performance.now();
+ if(m>11.3&&!up&&now-lastStep>350){up=true;lastStep=now;step()}else if(m<10.2)up=false;
+});
+const spawn=()=>({z:3+Math.random()*2,y:wrap(yaw+(Math.random()-.5)*200),p:Math.random()*18-14,v:(Math.random()<.5?-1:1)*(6+Math.random()*16)*[.15,.3,.5][level],ph:Math.random()*7});
+$('go').onclick=async()=>{
+ try{ac=ac||new AudioContext();ac.resume()}catch(e){}
+ try{if(window.DeviceOrientationEvent&&DeviceOrientationEvent.requestPermission)await DeviceOrientationEvent.requestPermission()}catch(e){}
+ if(!$('v').srcObject){const cam=f=>navigator.mediaDevices.getUserMedia({video:{facingMode:f}});
+  try{$('v').srcObject=await cam({exact:'environment'})}catch(e){try{$('v').srcObject=await cam('environment')}catch(e2){const n=$('err');n.textContent='เปิดกล้องไม่ได้ ('+e2.name+') ให้เปิดลิงก์ใน Safari หรือ Chrome และอนุญาตกล้อง ตอนนี้เล่นแบบไม่มีกล้องอยู่'}}
+  if($('v').srcObject){$('err').textContent='';$('v').play().catch(()=>{})}}
+ try{if(window.DeviceMotionEvent&&DeviceMotionEvent.requestPermission)await DeviceMotionEvent.requestPermission()}catch(e){}
+ if(!moving)$('walk').style.display='block';
+ base=null;yaw=pitch=0;score=0;ammo=8;reload=0;end=performance.now()+60000;
+ drones=Array.from({length:[3,4,6][level]},spawn);drones[0].y=0;drones[0].p=0;items=[0,1,2].map(item);items[0].y=0;kills=dbl=inf=noteEnd=0;
+ on=true;$('menu').style.display='none';hud();
+};
+function hud(){$('s').textContent='คะแนน '+score;$('a').textContent=ammo?'กระสุน '+ammo:'กำลังบรรจุ'}
+const pos=d=>{const dx=wrap(d.y-yaw),dy=d.p-pitch;return{dx,dy,vis:Math.abs(dx)<70&&Math.abs(dy)<70,X:W/2+Math.tan(dx*R)*F,Y:H/2-Math.tan(dy*R)*F}};
+function fire(){
+ if(!on||!ammo)return;if(performance.now()>inf)ammo--;flash=1;beep(900,.15);
+ const i=drones.findIndex(d=>{const q=pos(d);return q.vis&&Math.abs(q.X-W/2)<34*sc(d)&&q.Y-H/2<68*sc(d)&&q.Y-H/2>-78*sc(d)});
+ if(i>=0){const q=pos(drones[i]);for(let k=0;k<18;k++)sparks.push({x:q.X,y:q.Y,a:k*.35,l:1});
+  drones[i]=spawn();score+=performance.now()<dbl?200:100;kills++;beep(120,.6);navigator.vibrate&&navigator.vibrate(60)}
+ if(!ammo)reload=performance.now()+1300;
+ hud();
+}
+let px,py,moved;
+c.onpointerdown=e=>{px=e.clientX;py=e.clientY;moved=0;if(sensor)fire()};
+c.onpointermove=e=>{if(sensor||!e.buttons)return;const dx=e.clientX-px,dy=e.clientY-py;px=e.clientX;py=e.clientY;moved+=Math.abs(dx)+Math.abs(dy);yaw=wrap(yaw-dx*.2);pitch=Math.max(-70,Math.min(70,pitch+dy*.2))};
+c.onpointerup=()=>{if(!sensor&&moved<10)fire()};
+addEventListener('keydown',e=>{if(e.code==='Space'&&on)fire()});
+function line(a,b,d,e){x.beginPath();x.moveTo(a,b);x.lineTo(d,e);x.stroke()}
+function ring(a,b,r){x.beginPath();x.arc(a,b,r,0,7);x.stroke()}
+function oval(a,b,rx,ry,f){x.fillStyle=f;x.beginPath();x.ellipse(a,b,rx,ry,0,0,7);x.fill()}
+function poly(f,p){x.fillStyle=f;x.beginPath();p.forEach((q,i)=>i?x.lineTo(q[0],q[1]):x.moveTo(q[0],q[1]));x.closePath();x.fill()}
+function metal(a,b,c1,c2,c3){const g=x.createLinearGradient(a,0,b,0);g.addColorStop(0,c1);g.addColorStop(.4,c2);g.addColorStop(1,c3);return g}
+function shade(b,t){const g=x.createLinearGradient(0,t,0,b);g.addColorStop(0,'#d5dbe2');g.addColorStop(.45,'#66707c');g.addColorStop(1,'#171b21');return g}
+let hurt=0;
+const sc=d=>.25+1.5/d.z;
+function drone(X,Y,now,d){
+ const w=Math.sin(now/220+d.ph),k=sc(d);
+ const vol=(a,b,r,c1,c2)=>{const g=x.createRadialGradient(a-r*.35,b-r*.4,1,a,b,r*1.3);g.addColorStop(0,c1);g.addColorStop(1,c2);return g};
+ const limb=(c,n,a,b,m,o,e,f)=>{x.lineCap=x.lineJoin='round';for(const [col,wd] of [['#141a10',n+3],[c,n],['#ffffff18',n*.3]]){x.strokeStyle=col;x.lineWidth=wd;x.beginPath();x.moveTo(a,b);x.lineTo(m,o);x.lineTo(e,f);x.stroke()}};
+ const skin=vol(0,-20,60,'#aab28a','#3f4a31');
+ oval(X,Y+78*k,34*k,8*k,'#0007');
+ x.save();x.translate(X,Y+Math.abs(w)*3*k);x.scale(k,k);x.rotate(w*.06);
+ limb('#252b38',14,-11,30,-17,52+w*5,-13+w*7,76);limb('#252b38',14,11,30,17,52-w*5,13-w*7,76);
+ poly(metal(-30,30,'#2b2f28','#6a6e5f','#23261f'),[[-29,-20],[-10,-26],[12,-25],[29,-18],[19,12],[23,38],[11,29],[2,40],[-8,30],[-22,39],[-18,10]]);
+ poly('#3a0b0b',[[2,-14],[18,-3],[10,6],[14,26],[3,12],[-5,16]]);
+ x.strokeStyle='#cfc6a8';x.lineWidth=2;for(let i=0;i<3;i++)line(5,-6+i*5,13,-4+i*5);
+ for(const n of [-1,1]){const a=n*w*6;limb(skin,10,n*25,-15,n*42,4+a,n*35,24+a);for(let i=-1;i<2;i++)limb('#3f4a31',3,n*35,24+a,n*35+i*5,32+a,n*35+i*7,38+a)}
+ x.translate(w*3,-43);x.rotate(.15+w*.05);
+ poly(vol(0,0,27,'#b7bd95','#414c33'),[[-19,-10],[-12,-23],[5,-25],[18,-15],[20,2],[13,17],[5,25],[-8,23],[-17,9]]);
+ x.strokeStyle='#2b2018';x.lineWidth=1.5;for(let i=0;i<9;i++)line(-15+i*3,-19,-20+i*4,-28+i%3*4);
+ oval(-8,-4,7,6,'#1b140f');oval(8,-3,6,7,'#1b140f');
+ x.shadowColor='#ffcf33';x.shadowBlur=8;oval(-8,-4,2.2,2.2,'#ffe58a');oval(8,-3,2.2,2.2,'#ffe58a');x.shadowBlur=0;
+ poly('#2a2a1c',[[0,-1],[-3,7],[3,7]]);
+ oval(1,15,9,6+w*2,'#220606');for(let i=-6;i<8;i+=4){poly('#d8cfa8',[[i,10-w],[i+3,10-w],[i+1,14]]);poly('#b8ae85',[[i,21+w],[i+3,21+w],[i+2,17]])}
+ limb('#6b0d0d',2,4,19,6,27,5,33);limb('#6b0d0d',2,7,-21,13,-13,11,-7);
+ x.restore();
+}
+function gun(){
+ const s=Math.min(W,H)/390,k=Math.max(0,flash),bx=W*.76,by=H+10*s;
+ x.save();x.translate(bx,by);x.rotate(Math.atan2(W/2-bx,by-H/2));x.translate(0,k*26*s);x.scale(s,s);
+ if(k>.4){x.save();x.shadowColor='#3df5e0';x.shadowBlur=30;x.strokeStyle='#bffff6';x.lineWidth=5;line(0,-250,0,-(Math.hypot(W/2-bx,by-H/2)/s));oval(0,-252,26*k,36*k,'#eafffc');x.restore()}
+ poly(metal(-16,16,'#14171c','#8a939e','#1d2127'),[[-11,-245],[11,-245],[15,-170],[-15,-170]]);
+ oval(0,-245,11,5,'#05070a');
+ poly(metal(-42,42,'#20242b','#77808c','#15181d'),[[-24,-185],[24,-185],[42,-40],[-42,-40]]);
+ poly('#0e1116',[[-6,-200],[6,-200],[8,-60],[-8,-60]]);
+ poly('#3df5e0',[[-26,-150],[-21,-150],[-28,-75],[-34,-75]]);
+ poly(metal(-40,40,'#0f1115','#3a414b','#0b0d10'),[[-36,-55],[36,-55],[50,60],[-22,60]]);
+ oval(-30,-28,24,32,metal(-54,-6,'#8a5a42','#d39a7a','#8a5a42'));
+ oval(28,-8,26,38,metal(2,54,'#8a5a42','#d39a7a','#7a4c38'));
+ x.restore();
+}
+function frame(now){
+ requestAnimationFrame(frame);const dt=Math.min(.05,(now-(last||now))/1000);last=now;
+ x.clearRect(0,0,W,H);if(!on)return;
+ const left=Math.ceil((end-now)/1000);$('t').textContent=Math.max(0,left)+' วิ';
+ if(left<=0){on=false;$('menu').style.display='flex';$('title').textContent=score+' คะแนน';$('msg').textContent='หมดเวลา ยิงซอมบี้ได้ '+kills+' ตัว';if(score>best){best=score;try{localStorage.setItem('best',best)}catch(e){}}lobby();$('go').textContent='เล่นอีกครั้ง';return}
+ if(!ammo&&now>reload){ammo=8;hud()}
+ drawItems(now);
+ drones.sort((a,b)=>b.z-a.z);
+ for(const d of drones){
+  d.z-=dt*[.18,.3,.45][level];
+  if(d.z<=1){Object.assign(d,spawn());end-=5000;hurt=1;beep(90,.5);navigator.vibrate&&navigator.vibrate(200);note='ถูกกัด! -5 วิ';noteEnd=now+1500}
+  d.y=wrap(d.y+d.v*dt);const q=pos(d);
+  if(!q.vis)continue;
+  const bob=Math.sin(now/300+d.ph)*3;
+  drone(q.X,q.Y+bob,now,d);
+ }
+ const near=drones.map(pos).sort((a,b)=>Math.hypot(a.dx,a.dy)-Math.hypot(b.dx,b.dy))[0];
+ if(Math.abs(near.dx)>22||Math.abs(near.dy)>30){const a=Math.atan2(-near.dy,near.dx);
+  x.save();x.translate(W/2,H/2);x.rotate(a);x.fillStyle='#ff3d81';x.beginPath();x.moveTo(110,0);x.lineTo(84,-16);x.lineTo(84,16);x.fill();x.restore()}
+ x.strokeStyle='#3df5e0';x.lineWidth=2;ring(W/2,H/2,30);
+ line(W/2-44,H/2,W/2-14,H/2);line(W/2+14,H/2,W/2+44,H/2);line(W/2,H/2-44,W/2,H/2-14);line(W/2,H/2+14,W/2,H/2+44);
+ gun();if(flash>0)flash-=dt*6;
+ if(hurt>0){x.fillStyle='rgba(150,0,0,'+hurt*.6+')';x.fillRect(0,0,W,H);hurt-=dt*1.5}
+ x.fillStyle='#8a0d0d';
+ sparks=sparks.filter(s=>(s.l-=dt*2)>0);
+ for(const s of sparks){const r=(1-s.l)*90;x.globalAlpha=s.l;x.fillRect(s.x+Math.cos(s.a)*r,s.y+Math.sin(s.a)*r,5,5)}
+ x.globalAlpha=1;
+}
+requestAnimationFrame(frame);
+</script><script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js')</script></body></html>
