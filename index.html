@@ -24,6 +24,8 @@ button{font:700 20px 'Chakra Petch',sans-serif;background:var(--hot);color:#fff;
 <p>ของบนพื้น: หันหน้าไปหากล่อง แล้วเดินเข้าไปเพื่อเก็บ (เดินช้า ๆ ในที่โล่ง) ได้เวลาเพิ่ม กระสุนไม่จำกัด หรือคะแนนคูณสอง</p>
 <div style="display:flex;gap:8px" id="lv"><button data-l="0">ง่าย</button><button data-l="1">ปกติ</button><button data-l="2">ยาก</button></div>
 <p id="best"></p>
+<div style="display:flex;gap:8px"><button id="host" style="flex:1">สร้างห้อง</button><input id="code" inputmode="numeric" maxlength="4" placeholder="รหัส" style="width:90px;font-size:20px;text-align:center;user-select:text"><button id="join" style="flex:1">เข้าร่วม</button></div>
+<p id="room">เล่นกับเพื่อน: คนหนึ่งสร้างห้อง อีกคนใส่รหัส (ต้องใช้เน็ต)</p>
 <button id="go">เริ่มเกม</button></div>
 <script>
 const $=i=>document.getElementById(i),c=$('c'),x=c.getContext('2d');
@@ -97,7 +99,8 @@ $('go').onclick=async()=>{
 function hud(){$('s').textContent='คะแนน '+score;$('a').textContent=ammo?'กระสุน '+ammo:'กำลังบรรจุ'}
 const pos=d=>{const dx=wrap(d.y-yaw),dy=d.p-pitch;return{dx,dy,vis:Math.abs(dx)<70&&Math.abs(dy)<70,X:W/2+Math.tan(dx*R)*F,Y:H/2-Math.tan(dy*R)*F}};
 function fire(){
- if(!on||!ammo)return;if(performance.now()>inf)ammo--;flash=1;beep(900,.15);
+ if(!on||!ammo)return;if(performance.now()>inf)ammo--;
+ if(window.pvpShot&&pvpShot()){flash=1;beep(900,.15);if(!ammo)reload=performance.now()+1300;hud();return}flash=1;beep(900,.15);
  const i=drones.findIndex(d=>{const q=pos(d);return q.vis&&Math.abs(q.X-W/2)<34*sc(d)&&q.Y-H/2<68*sc(d)&&q.Y-H/2>-78*sc(d)});
  if(i>=0){const q=pos(drones[i]);for(let k=0;k<18;k++)sparks.push({x:q.X,y:q.Y,a:k*.35,l:1});
   drones[i]=spawn();score+=performance.now()<dbl?200:100;kills++;beep(120,.6);navigator.vibrate&&navigator.vibrate(60)}
@@ -170,7 +173,7 @@ function frame(now){
   drone(q.X,q.Y+bob,now,d);
  }
  const near=drones.map(pos).sort((a,b)=>Math.hypot(a.dx,a.dy)-Math.hypot(b.dx,b.dy))[0];
- if(Math.abs(near.dx)>22||Math.abs(near.dy)>30){const a=Math.atan2(-near.dy,near.dx);
+ if(near&&(Math.abs(near.dx)>22||Math.abs(near.dy)>30)){const a=Math.atan2(-near.dy,near.dx);
   x.save();x.translate(W/2,H/2);x.rotate(a);x.fillStyle='#ff3d81';x.beginPath();x.moveTo(110,0);x.lineTo(84,-16);x.lineTo(84,16);x.fill();x.restore()}
  x.strokeStyle='#3df5e0';x.lineWidth=2;ring(W/2,H/2,30);
  line(W/2-44,H/2,W/2-14,H/2);line(W/2+14,H/2,W/2+44,H/2);line(W/2,H/2-44,W/2,H/2-14);line(W/2,H/2+14,W/2,H/2+44);
@@ -182,4 +185,104 @@ function frame(now){
  x.globalAlpha=1;
 }
 requestAnimationFrame(frame);
-</script><script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js')</script></body></html>
+</script><div id="board" style="position:fixed;right:16px;top:calc(env(safe-area-inset-top,0px) + 48px);text-align:right;white-space:pre;pointer-events:none;z-index:11;text-shadow:0 1px 4px #000"></div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js" crossorigin="anonymous"></script>
+<script>
+(()=>{
+const PRE='zombie444-';let peer,conns=[],host=false,me='',list={},timer;
+const say=t=>$('room').textContent=t;
+const show=()=>$('board').textContent=Object.entries(list).sort((a,b)=>b[1]-a[1]).map(([n,v])=>(n===me?'▶ ':'')+n+'  '+v).join('\n');
+function reset(){if(peer)peer.destroy();clearInterval(timer);conns=[];list={};show()}
+function tick(){
+ list[me]=typeof score==='number'?score:0;
+ if(host)conns.forEach(c=>c.open&&c.send({list}));
+ else if(conns[0]&&conns[0].open)conns[0].send({s:list[me]});
+ show();
+}
+const COL=[['ชมพู',320],['เขียว',125],['ฟ้า',210],['เหลือง',55]];
+const cv=document.createElement('canvas');cv.width=cv.height=20;const cx=cv.getContext('2d',{willReadFrequently:true});
+let hp=5;
+const num=n=>+n.split(' ')[1]-1;
+const live=()=>conns.some(c=>c.open);
+let model,boxes=[],boxAt=0,busy=false,loading=false;
+const lib=u=>new Promise((ok,no)=>{const e=document.createElement('script');e.src=u;e.crossOrigin='anonymous';e.onload=ok;e.onerror=no;document.head.appendChild(e)});
+async function loadAI(){
+ if(model||loading)return;loading=true;
+ try{await lib('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js');await lib('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js');
+  model=await cocoSsd.load();note='AI พร้อมแล้ว';noteEnd=performance.now()+1500}catch(e){say('โหลด AI ไม่ได้ จะใช้การจับสีแทน')}
+ loading=false;
+}
+setInterval(async()=>{
+ if(!live())return;loadAI();
+ const v=$('v');if(!model||busy||!on||!v.videoWidth)return;busy=true;
+ try{boxes=await model.detect(v,10,.4);boxAt=performance.now()}catch(e){}
+ busy=false;
+},250);
+function seen(){
+ const v=$('v');if(!v.videoWidth)return null;
+ const others=Object.keys(list).filter(n=>n!==me&&COL[num(n)]);
+ if(model&&others.length===1){
+  const X=v.videoWidth/2,Y=v.videoHeight/2;
+  const hit=performance.now()-boxAt<900&&boxes.some(d=>(d.class==='person'||d.class==='cell phone')&&X>d.bbox[0]&&X<d.bbox[0]+d.bbox[2]&&Y>d.bbox[1]&&Y<d.bbox[1]+d.bbox[3]);
+  return hit?others[0]:null;
+ }
+ const b=Math.min(v.videoWidth,v.videoHeight)*.06;
+ cx.drawImage(v,(v.videoWidth-b)/2,(v.videoHeight-b)/2,b,b,0,0,20,20);
+ const p=cx.getImageData(0,0,20,20).data;
+ return Object.keys(list).filter(n=>n!==me&&COL[num(n)]).find(n=>{
+  let k=0;for(let i=0;i<p.length;i+=4){
+   const r=p[i],g=p[i+1],bl=p[i+2],M=Math.max(r,g,bl),D=M-Math.min(r,g,bl);
+   if(M<80||D/M<.5)continue;
+   let h=M===r?(g-bl)/D:M===g?(bl-r)/D+2:(r-g)/D+4;h=(h*60+360)%360;
+   if(Math.abs((h-COL[num(n)][1]+540)%360-180)<22)k++;
+  }
+  return k>100;
+ });
+}
+function hurtMe(){
+ if(!on)return;hurt=1;beep(90,.5);navigator.vibrate&&navigator.vibrate(200);
+ if(--hp<=0){hp=5;ammo=0;reload=performance.now()+5000;note='คุณโดนน็อก! รอ 5 วิ'}else note='โดนยิง! เหลือพลัง '+hp;
+ noteEnd=performance.now()+1800;hud();
+}
+function route(to){
+ if(to===me)return hurtMe();
+ const c=host?conns.find(q=>q.name===to):conns[0];
+ if(c&&c.open)c.send({hit:to});
+}
+window.pvpShot=()=>{
+ if(!live())return false;
+ const t=seen();
+ if(t){score+=100;note='ยิงโดน '+t+'!';route(t)}else note='พลาด';
+ noteEnd=performance.now()+900;return true;
+};
+const start=$('go').onclick;
+$('go').onclick=async()=>{await start();hp=5;if(live()){drones=[];items=[]}};
+function wire(c){
+ c.on('data',d=>{
+  if(d.hit)return route(d.hit);
+  if(host&&typeof d.s==='number')list[c.name]=d.s;
+  if(!host&&d.list){if(d.you){me=d.you;say('คุณคือ '+me+' ติดกระดาษสี'+COL[num(me)][0]+'ไว้ที่อก แล้วกดเริ่มพร้อมกัน')}list=d.list}
+ });
+ c.on('close',()=>{if(host){delete list[c.name];conns=conns.filter(q=>q!==c)}else say('หลุดจากห้องแล้ว ลองเข้าร่วมใหม่')});
+}
+$('host').onclick=()=>{
+ if(!window.Peer)return say('ต้องต่อเน็ตแล้วรีโหลดหน้าก่อน');
+ reset();host=true;me='ผู้เล่น 1';let next=2;
+ const code=String(1000+Math.floor(Math.random()*9000));say('กำลังสร้างห้อง...');
+ peer=new Peer(PRE+code);
+ peer.on('open',()=>{say('รหัสห้อง '+code+' คุณติดกระดาษสีชมพูไว้ที่อก รอชื่อเพื่อนขึ้น แล้วกดเริ่มพร้อมกัน');timer=setInterval(tick,500)});
+ peer.on('connection',c=>{if(next>4)return c.close();c.name='ผู้เล่น '+next++;c.on('open',()=>{conns.push(c);list[c.name]=0;c.send({you:c.name,list})});wire(c)});
+ peer.on('error',()=>say('สร้างห้องไม่สำเร็จ กดสร้างใหม่'));
+};
+$('join').onclick=()=>{
+ const code=$('code').value.trim();
+ if(!window.Peer)return say('ต้องต่อเน็ตแล้วรีโหลดหน้าก่อน');
+ if(code.length!==4)return say('ใส่รหัส 4 หลัก');
+ reset();host=false;me='ฉัน';say('กำลังเข้าห้อง...');
+ peer=new Peer();
+ peer.on('open',()=>{const c=peer.connect(PRE+code);conns=[c];wire(c);c.on('open',()=>{timer=setInterval(tick,500)})});
+ peer.on('error',()=>say('เข้าห้องไม่ได้ ตรวจรหัสแล้วลองใหม่'));
+};
+})();
+</script>
+<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js')</script></body></html>
